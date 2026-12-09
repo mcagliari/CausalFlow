@@ -54,7 +54,14 @@ before averaging (e.g. `10**x` for flows trained on log10 Y → mean of 10**Y).
 - **sbi as a conditional density estimator.** In sbi's terms Y is "θ" and X is "x", so the
   "posterior" is q(Y|X). The `BoxUniform(outcome_range)` prior is not a Bayesian prior: at
   sampling, sbi rejects draws outside its range, so `outcome_range` acts as a hard
-  truncation of Y *(inference from sbi's behaviour — verify on the pinned version)*.
+  truncation of Y. **Read in sbi 0.25.0 (2026-12-09, code reading, no test):** training ignores
+  the box — `append_simulations` checks only type / batch size / dtype (no support check on Y),
+  the round-0 loss is the flow's −log q(Y|X) on every row (`npe_base._loss`), z-scoring of Y
+  uses the training data, not the box — so rows outside it are trained on. Sampling:
+  `DirectPosterior.sample` = rejection with `within_support(prior)` (bounds included,
+  `low <= y <= high`); sbi only logs a warning below 1% acceptance. `validation_loss` (and
+  so the Optuna objective) scores the untruncated flow, while `_sample` / CATE use the
+  truncated one. `_tarp_coverage` maps Y outside the box outside [0, 1].
 - **Decision (2026-11-17): keep sbi, port to sbi 0.25** (option (a)), instead of replacing
   it with a hand-written loop (option (b), reconsidered in restructuring if needed).
   Consequences:
