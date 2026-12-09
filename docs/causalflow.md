@@ -92,6 +92,9 @@ before averaging (e.g. `10**x` for flows trained on log10 Y → mean of 10**Y).
   and has no transforms: `ntransform`, `nblocks`, `batch_norm` are silent no-ops; only
   `nhidden` and `num_mixture_components` matter. `maf`/`nsf` do honour them. Whether old
   sbi did for `made` is unknown. Optuna search spaces must match the arch (Plan §3b).
+  Checked 2026-12-09 by parameter count: `ntransform`, `nblocks`, `batch_norm` change nothing for `made`. **Naming trap:**
+  sbi's documented `num_components` ("ignored if not mdn") does not reach `made`; `build_made` takes `num_mixture_components`
+  (default 10), which is the name `set_architecture` passes, so renaming it would silently give 10 components.
 - **Ensembles** are plain lists, equal-weight mixtures: each member contributes
   `int(Nsample / Nflow)` draws.
 - **Saved models** are whole pickled sbi posteriors: they load only under matching
