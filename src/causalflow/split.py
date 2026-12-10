@@ -51,6 +51,21 @@ def split_indices(n, fraction, groups=None, seed=None):
     return np.flatnonzero(~is_hold), np.flatnonzero(is_hold)
 
 
+def unseen(groups, train, held_out):
+    ''' which held-out rows belong to a group that has no row in the training
+    rows (e.g. a place never seen in training under a split by another key).
+
+    args:
+        groups: length-n array of group labels.
+        train, held_out: int index arrays into `groups`.
+
+    returns:
+        bool array, one per row of `held_out`.
+    '''
+    groups = np.asarray(groups)
+    return ~np.isin(groups[held_out], groups[train])
+
+
 def train_val_test(n, val_fraction=0.1, test_fraction=0.1, groups=None, seed=None):
     ''' three-way split: test first, then validation out of the rest. Fractions
     are of all n rows. Same arguments as `split_indices`.

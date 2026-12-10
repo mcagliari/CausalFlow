@@ -148,7 +148,7 @@ class BaseCausalFlow(object):
         best_valid_loss = anpe._summary['best_validation_loss'][-1]
         return flow, best_valid_loss
 
-    def validation_loss(self, flow, Y, X, batch_size=10000):
+    def validation_loss(self, flow, Y, X, batch_size=10000, per_row=False):
         ''' mean negative log-probability of held-out data (Y, X) under a
         trained flow: the same quantity sbi minimizes (and reports as
         `best_validation_loss` on its internal split), so it can serve as a
@@ -159,18 +159,23 @@ class BaseCausalFlow(object):
         args:
             flow: trained sbi posterior (as returned by `_train_flow`)
             Y: N x D_y array, X: N x D_x array (1-D promoted as in training)
+
+        kwargs:
+            per_row: if True, return the N per-row losses instead of their mean
+                (e.g. to score subsets of the rows from one pass)
         '''
         if len(Y.shape) == 1: Y = np.atleast_2d(Y).T
         if len(X.shape) == 1: X = np.atleast_2d(X).T
         net = flow.posterior_estimator
         net.eval()
-        total = 0.
+        rows = []
         with torch.no_grad():
             for i in range(0, Y.shape[0], batch_size):
                 y = torch.as_tensor(Y[i:i+batch_size].astype(np.float32)).to(self.device)
                 x = torch.as_tensor(X[i:i+batch_size].astype(np.float32)).to(self.device)
-                total += net.loss(y, x).sum().item()
-        return total / Y.shape[0]
+                rows.append(net.loss(y, x).cpu().numpy())
+        rows = np.concatenate(rows).astype(np.float64)
+        return rows if per_row else float(rows.mean())
 
     def _torch_load_flow(self, path):
         ''' load a pickled sbi posterior onto self.device.

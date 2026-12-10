@@ -58,3 +58,15 @@ def test_train_flow_seed_reproducible():
                                  stop_after_epochs=2, max_num_epochs=50)
         losses.append(cf.validation_loss(flow, Y, X))
     assert losses[0] == losses[1]
+
+
+def test_flow_validation_loss_per_row():
+    ''' per-row losses average to the mean, across batch boundaries '''
+    Y, X = _data(n=300)
+    cf = causalflow.CausalFlowA(device='cpu')
+    cf.set_architecture(arch='made', nhidden=16, num_mixture_components=2)
+    flow, _ = cf._train_flow(Y, X, outcome_range=[[-10.], [10.]], seed=1,
+                             stop_after_epochs=2, max_num_epochs=5)
+    rows = cf.validation_loss(flow, Y, X, batch_size=70, per_row=True)
+    assert rows.shape == (300,)
+    assert np.isclose(rows.mean(), cf.validation_loss(flow, Y, X))

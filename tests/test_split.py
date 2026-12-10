@@ -51,3 +51,9 @@ def test_bad_inputs():
     with pytest.raises(ValueError): split.split_indices(10, 0.1, groups=np.arange(9))
     with pytest.raises(ValueError):                 # holding out every group
         split.split_indices(4, 0.99, groups=np.array([0, 0, 1, 1]))
+
+
+def test_unseen():
+    groups = np.array([5, 5, 7, 8, 8, 9])
+    train, held_out = np.array([0, 3]), np.array([1, 2, 4, 5])
+    assert split.unseen(groups, train, held_out).tolist() == [False, True, False, True]
