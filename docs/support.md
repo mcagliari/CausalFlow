@@ -2,7 +2,7 @@
 
 Unconditional normalizing flow on p(X) (or p(X, T) in scenario C), used to decide whether
 a covariate vector lies inside the training data's support before estimating an effect.
-Used by: [`causalflow.md`](causalflow.md). Status: upstream `e73a4f6` + two 3a fixes (below).
+Used by: [`causalflow.md`](causalflow.md). Status: upstream `e73a4f6` + two 3a fixes + X standardisation (2026-12-10, below).
 
 ## Public API
 
@@ -14,7 +14,7 @@ CausalFlow classes construct `Support()` without passing their device.
 |---|---|---|
 | `set_architecture(ndim, nhidden=128, nblock=5)` | `nflows` MAF: `nblock` × (MaskedAffineAutoregressive + RandomPermutation), standard-normal base; stored in `self._flow` | `None` |
 | `train(X, inverse_cdf=False, batch_size=50, learning_rate=5e-4, num_iter=300, clip_max_norm=5, seed=0, verbose=False)` | wraps `_train`, sets `self.flow_support` | `None` |
-| `_train(X, ..., seed=0)` | own loop: random 90/10 split (local `np.random.default_rng(seed)`), Adam, gradient clipping, early stopping with patience 20 on validation NLL; keeps the best epoch | `(best_flow, best_valid_loss)` |
+| `_train(X, ..., seed=0)` | own loop: random 90/10 split (local `np.random.default_rng(seed)`), z-score layer from the training rows (below), Adam, gradient clipping, early stopping with patience 20 on validation NLL; keeps the best epoch | `(best_flow, best_valid_loss)`; the flow takes raw X |
 | `validation_loss(flow, X, batch_size=10000)` | mean −log p(X) over held-out X; hyper-parameter objective on an external validation set | float, lower is better |
 | `check_support(X, Nsample=10000, threshold=0.95, return_support=False)` | see below | bool array (`True` = in support), or the scores |
 | `load(file_flow)` | `torch.load(weights_only=False)` one pickled flow | `None` |
@@ -30,8 +30,17 @@ CausalFlow classes construct `Support()` without passing their device.
 - **Separate backend from the outcome flows** (`nflows` directly, not sbi): its own split,
   stopping rule and loss convention. Only outcome flows have a validation routine (TARP);
   support flows are checked visually (corner plots in floody notebooks).
-- **No input standardization**: the MAF sees raw X (with the caller's log10 transforms).
-  sbi standardizes the outcome flows' inputs; this flow does not.
+- **X is z-scored inside the flow** (user, 2026-12-10; before: none, the MAF saw raw X). `_train` puts
+  `sbi.utils.sbiutils.standardizing_transform` (an nflows `PointwiseAffineTransform`: per-dimension mean / SD, SD with
+  n − 1, fixed buffers) in front of the MAF, built from the internal 90% training rows. Same mechanism and rows as sbi
+  for the variable a flow models (`build_made`, `net_builders/flow.py:79`; `npe_base.py:346`, `train_indices`), so
+  support and outcome flows treat their data alike. Always on, no switch. The returned flow takes raw X: `log_prob`,
+  `validation_loss` and the training loss stay on the raw scale (they include the layer's constant log-Jacobian), and
+  `check_support` is unchanged (an affine map shifts every log p by the same constant). Pickles saved before carry no
+  layer and still work as before. Evidence: workspace notebook 06 §5 (raw X: NaN in 11/100 short trainings, all at 5
+  blocks; standardised 0/100; the agreed test itself was ambiguous); tests `tests/test_support.py`.
+  `inverse_cdf` (unimplemented) is meant for outcomes only (user, 2026-12-10).
+- `self._flow` holds the MAF without the z-score layer; `_train` wraps it in a new `flows.Flow` each call.
 - **Validation split**: the internal 90/10 split (early stopping) is random by row; it has
   the same leak concern as the outcome flows when rows repeat per zipcode, so
   hyper-parameters are chosen with `validation_loss` on an external, group-disjoint set

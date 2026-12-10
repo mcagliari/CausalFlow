@@ -13,6 +13,7 @@ from nflows import transforms, distributions, flows
 from torch import optim
 from torch.nn.utils.clip_grad import clip_grad_norm_
 from tqdm.auto import tqdm
+from sbi.utils.sbiutils import standardizing_transform
 
 from . import study as Study
 
@@ -179,6 +180,12 @@ class Support(object):
 
             verbose: bool, If True the function will print informative messages
                 during the training.
+
+        notes:
+        - X is z-scored per dimension with the mean / SD of the internal
+          training rows (sbi's `standardizing_transform`, as sbi does for the
+          variable a flow models), as a fixed first layer of the returned
+          flow: the flow takes raw X and log p(X) is on the raw scale.
         '''
         X = np.atleast_2d(X)
         ndim = X.shape[1] 
@@ -209,7 +216,11 @@ class Support(object):
         if self._flow is None: # arbitrary architecture
             self.set_architecture(ndim, nhidden=128, nblock=5)
 
-        flow = self._flow
+        # z-score X as sbi does for the variable a flow models (`standardizing_transform`, built from its
+        # internal training rows): a fixed first layer (buffers, not trained), saved with the flow
+        to_z = standardizing_transform(torch.tensor(data_train.astype(np.float32)))
+        flow = flows.Flow(transform=transforms.CompositeTransform([to_z, self._flow._transform]),
+                          distribution=self._flow._distribution)
         flow.to(self.device)
 
         # train flow
