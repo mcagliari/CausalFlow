@@ -30,6 +30,22 @@ def trial_file(study_dir, study_name, number):
     return os.path.join(study_dir, study_name, '%s.%i.pt' % (study_name, number))
 
 
+def trials(study_dir, study_name):
+    ''' completed trials of a study as a table, one row per trial in order of
+    completion (ties by number): the first n rows are the trials that had completed
+    when the n-th did. Columns as optuna's `Study.trials_dataframe` names them
+    (`number`, `value` = objective, `datetime_complete`, `params_<name>`,
+    `user_attrs_<name>`, ...). Trials in any other state (failed, or killed and
+    left RUNNING) are left out.
+    '''
+    import optuna
+    study = optuna.load_study(study_name=study_name, storage=storage(study_dir, study_name))
+    df = study.trials_dataframe()
+    if len(df) == 0: return df
+    df = df[df['state'] == optuna.trial.TrialState.COMPLETE.name]
+    return df.sort_values(['datetime_complete', 'number'], kind='stable').reset_index(drop=True)
+
+
 def best_trials(study_dir, study_name, n=1, verbose=False):
     ''' numbers of the n completed trials with the lowest objective '''
     import optuna
