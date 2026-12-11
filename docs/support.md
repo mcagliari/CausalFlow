@@ -14,7 +14,7 @@ CausalFlow classes construct `Support()` without passing their device.
 |---|---|---|
 | `set_architecture(ndim, nhidden=128, nblock=5)` | `nflows` MAF: `nblock` × (MaskedAffineAutoregressive + RandomPermutation), standard-normal base; stored in `self._flow` | `None` |
 | `train(X, inverse_cdf=False, batch_size=50, learning_rate=5e-4, num_iter=300, clip_max_norm=5, seed=0, verbose=False)` | wraps `_train`, sets `self.flow_support` | `None` |
-| `_train(X, ..., seed=0)` | own loop: random 90/10 split (local `np.random.default_rng(seed)`), z-score layer from the training rows (below), Adam, gradient clipping, early stopping with patience 20 on validation NLL; keeps the best epoch | `(best_flow, best_valid_loss)`; the flow takes raw X |
+| `_train(X, ..., seed=0)` | own loop: random 90/10 split (local `np.random.default_rng(seed)`), z-score layer from the training rows (below), Adam, gradient clipping, early stopping with patience 20 on validation NLL; keeps the best epoch | `(best_flow, best_valid_loss)`; the flow takes raw X; also sets `self.train_history` (2026-12-11): `{'training_loss', 'validation_loss'}`, one value per epoch (length = epochs, `num_iter` at most; `best_valid_loss` = minimum of `validation_loss`) |
 | `validation_loss(flow, X, batch_size=10000)` | mean −log p(X) over held-out X; hyper-parameter objective on an external validation set | float, lower is better |
 | `check_support(X, Nsample=10000, threshold=0.95, return_support=False)` | see below | bool array (`True` = in support), or the scores |
 | `load(file_flow)` | `torch.load(weights_only=False)` one pickled flow | `None` |

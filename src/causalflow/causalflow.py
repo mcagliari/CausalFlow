@@ -38,6 +38,8 @@ class BaseCausalFlow(object):
             self.device = device
 
         self._nde = None 
+        # loss per epoch of the last `_train_flow` call (see there)
+        self.train_history = None
 
     def _train_flow(self, Y, X, outcome_range=[None, None], inverse_cdf=False,
                     training_batch_size=50, learning_rate=5e-4, seed=None,
@@ -85,6 +87,12 @@ class BaseCausalFlow(object):
 
             best_valid_loss: float, best loss (negative log-probability) on sbi's
                 internal validation split. Lower is better.
+
+        also sets:
+            self.train_history: dict, one value per epoch: 'training_loss'
+                (mean over the epoch's training batches) and 'validation_loss'
+                (sbi's internal validation split); best_valid_loss is the
+                minimum of the latter, the number of epochs their length.
         '''
         # check outcome range
         if outcome_range[0] is None or outcome_range[1] is None: 
@@ -146,6 +154,8 @@ class BaseCausalFlow(object):
         flow = anpe.build_posterior(p_x_y_est)
         # sbi >= 0.23 only records the validation loss (lower is better)
         best_valid_loss = anpe._summary['best_validation_loss'][-1]
+        # loss per epoch, from sbi's summary of this (fresh) SNPE object
+        self.train_history = {key: [float(v) for v in anpe._summary[key]] for key in ('training_loss', 'validation_loss')}
         return flow, best_valid_loss
 
     def validation_loss(self, flow, Y, X, batch_size=10000, per_row=False):
@@ -176,6 +186,26 @@ class BaseCausalFlow(object):
                 rows.append(net.loss(y, x).cpu().numpy())
         rows = np.concatenate(rows).astype(np.float64)
         return rows if per_row else float(rows.mean())
+
+    def ensemble_log_prob(self, flows, Y, X, batch_size=10000):
+        ''' log-density of an ensemble at held-out data, per row: log q(Y | X)
+        with q = (1/K) sum_k q_k, the equal-weight mixture of the K flows
+        (the distribution `_sample` draws from). Untruncated, like
+        `validation_loss`: mass outside `outcome_range` is not accounted for.
+
+        args:
+            flows: flow object or list of flow objects (ensemble)
+
+            Y: N x D_y array, X: N x D_x array (1-D promoted as in training)
+
+        returns:
+            N array of log-densities (higher is better); minus its mean is
+            the ensemble's loss on (Y, X), and for one flow it equals
+            -validation_loss(flow, Y, X, per_row=True)
+        '''
+        if not isinstance(flows, list): flows = [flows]
+        logq = np.stack([-self.validation_loss(flow, Y, X, batch_size=batch_size, per_row=True) for flow in flows])
+        return np.logaddexp.reduce(logq, axis=0) - np.log(len(flows))
 
     def _torch_load_flow(self, path):
         ''' load a pickled sbi posterior onto self.device.

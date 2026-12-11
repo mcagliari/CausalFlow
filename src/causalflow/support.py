@@ -28,7 +28,9 @@ class Support(object):
             self.device = device
 
         self.flow_support = None 
-        self._flow = None 
+        self._flow = None
+        # loss per epoch of the last `_train` call (see there)
+        self.train_history = None 
     
     def check_support(self, X, Nsample=10000, threshold=0.95, return_support=False): 
         ''' check support for covariates X
@@ -186,6 +188,10 @@ class Support(object):
           training rows (sbi's `standardizing_transform`, as sbi does for the
           variable a flow models), as a fixed first layer of the returned
           flow: the flow takes raw X and log p(X) is on the raw scale.
+        - Sets self.train_history: dict, one value per epoch: 'training_loss'
+          (mean over the epoch's training batches) and 'validation_loss'
+          (internal 10%); best_valid_loss is the minimum of the latter, the
+          number of epochs their length.
         '''
         X = np.atleast_2d(X)
         ndim = X.shape[1] 
@@ -227,6 +233,7 @@ class Support(object):
         optimizer = optim.Adam(flow.parameters(), lr=learning_rate)
 
         best_epoch, best_valid_loss, valid_losses = 0, np.inf, []
+        train_losses = []
         best_flow = None
         patience = 20 
 
@@ -244,6 +251,7 @@ class Support(object):
                 clip_grad_norm_(flow.parameters(), max_norm=clip_max_norm)
                 optimizer.step()
             train_loss = train_loss/float(len(train_loader))
+            train_losses.append(train_loss)
         
             # validate
             with torch.no_grad():
@@ -273,6 +281,7 @@ class Support(object):
                               (best_epoch, best_valid_loss))
                     break 
 
+        self.train_history = {'training_loss': train_losses, 'validation_loss': valid_losses}
         if best_flow is None:
             raise ValueError("training failed") 
         best_flow.eval() 
