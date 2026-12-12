@@ -26,6 +26,46 @@ from sbi.neural_nets import posterior_nn
 from . import support as Support
 from . import study as Study
 
+from torch.nn import functional as F
+from nflows.utils import torchutils
+from sbi.utils.nn_utils import MADEMoGWrapper
+
+
+def _made_mog_sample(self, num_samples, context=None):
+    ''' replaces `MADEMoGWrapper._sample` of sbi 0.25 (`sbi/utils/nn_utils.py`;
+    still in sbi `main` on 2026-12-11). sbi's `made` density puts a dummy first
+    feature, held at 0, in front of the modelled variable in `_log_prob`, but
+    its `_sample` calls nflows' `MixtureOfGaussiansMADE.sample`, which draws the
+    dummy from its own never-trained mixture and then the real features given
+    that value: the samples do not follow the trained density (workspace
+    notebook 36, 2026-12-11). Here the dummy stays 0, the real features are
+    drawn as nflows does, and tensors are made on the context's device
+    (nflows makes them on the CPU).
+    '''
+    made = self._made
+    context = torchutils.repeat_rows(context, num_samples)
+    n = context.shape[0]
+    with torch.no_grad():
+        # column 0 = the dummy, left at 0 as in `_log_prob`
+        samples = torch.zeros(n, made.features, device=context.device)
+        for feature in range(1, made.features):
+            outputs = made.forward(samples, context).reshape(n, made.features, made.num_mixture_components, 3)
+            logits = torch.log_softmax(outputs[:, feature, :, 0], dim=-1)
+            means = outputs[:, feature, :, 1]
+            stds = F.softplus(outputs[:, feature, :, 2]) + made.epsilon
+            components = torch.distributions.Categorical(logits=logits).sample((1,)).reshape(-1, 1)
+            samples[:, feature] = (means.gather(1, components).reshape(-1)
+                                   + torch.randn(n, device=context.device) * stds.gather(1, components).reshape(-1))
+    return samples[:, 1:].reshape(-1, num_samples, made.features - 1)
+
+
+# sbi's own method, kept for comparisons (workspace notebook 36), stored on the class once so a module reload keeps it; pickled
+# flows refer to the class, so the patch also applies to them
+if not hasattr(MADEMoGWrapper, '_sbi_sample'):
+    MADEMoGWrapper._sbi_sample = MADEMoGWrapper._sample
+SBI_MADE_MOG_SAMPLE = MADEMoGWrapper._sbi_sample
+MADEMoGWrapper._sample = _made_mog_sample
+
 
 class BaseCausalFlow(object): 
     def __init__(self, device=None): 
@@ -206,6 +246,72 @@ class BaseCausalFlow(object):
         if not isinstance(flows, list): flows = [flows]
         logq = np.stack([-self.validation_loss(flow, Y, X, batch_size=batch_size, per_row=True) for flow in flows])
         return np.logaddexp.reduce(logq, axis=0) - np.log(len(flows))
+
+    def ensemble_pit(self, flows, Y, X, outcome_range, n_grid=651, rows_per_call=100, return_cdf=False):
+        ''' percentile of each observed outcome in its own predicted
+        distribution (probability integral transform), 1-D outcomes only:
+        u = F(Y | X), with F the CDF of the ensemble's density
+        (`ensemble_log_prob`) truncated to `outcome_range`, i.e. the
+        distribution `_sample` draws from. No samples: F is integrated by the
+        trapezoid rule on `n_grid` points spread evenly over `outcome_range`
+        and read at Y by linear interpolation.
+
+        args:
+            flows: flow object or list of flow objects (ensemble)
+
+            Y: N array (or N x 1) of outcomes, X: N x D_x array
+
+            outcome_range: [lower, upper] bounds, each of length 1 (as in
+                training)
+
+        kwargs:
+            n_grid: grid points over `outcome_range` (651 on [0, 6.5] = step
+                0.01)
+
+            rows_per_call: rows whose grids go through `ensemble_log_prob` at
+                once (memory: rows_per_call x n_grid evaluations)
+
+            return_cdf: if True, also return the grid and each row's CDF on it
+                (e.g. for predicted quantiles or means)
+
+        returns:
+            u: N array in [0, 1] (0 / 1 for Y below / above the range)
+
+            mass: N array, the untruncated density integrated over the range:
+                about 1 minus the mass outside it; far from 1 means the grid is
+                too coarse for the density
+
+            grid (n_grid array) and cdf (N x n_grid array, each row from 0 to
+                1), only if return_cdf
+        '''
+        Y = np.asarray(Y, dtype=float)
+        if Y.ndim == 2 and Y.shape[1] != 1: raise ValueError('ensemble_pit takes 1-D outcomes only')
+        Y = Y.reshape(-1)
+        if len(X.shape) == 1: X = np.atleast_2d(X).T
+        if Y.shape[0] != X.shape[0]: raise ValueError('Y and X have different numbers of rows')
+        low, high = float(np.ravel(outcome_range[0])[0]), float(np.ravel(outcome_range[1])[0])
+        grid = np.linspace(low, high, n_grid)
+        step = grid[1] - grid[0]
+
+        u = np.empty(len(Y))
+        mass = np.empty(len(Y))
+        cdfs = []
+        for i in range(0, len(Y), rows_per_call):
+            x = X[i:i + rows_per_call]
+            n = len(x)
+            dens = np.exp(self.ensemble_log_prob(flows, np.tile(grid, n), np.repeat(x, n_grid, axis=0))).reshape(n, n_grid)
+            cum = np.concatenate([np.zeros((n, 1)), np.cumsum((dens[:, 1:] + dens[:, :-1]) * step / 2, axis=1)], axis=1)
+            mass[i:i + n] = cum[:, -1]
+            cdf = cum / cum[:, -1:]
+            # linear interpolation at Y between the two grid points around it
+            pos = np.clip((Y[i:i + n] - low) / step, 0, n_grid - 1)
+            k = np.minimum(pos.astype(int), n_grid - 2)
+            frac = pos - k
+            rows = np.arange(n)
+            u[i:i + n] = cdf[rows, k] * (1 - frac) + cdf[rows, k + 1] * frac
+            if return_cdf: cdfs.append(cdf)
+        if return_cdf: return u, mass, grid, np.concatenate(cdfs)
+        return u, mass
 
     def _torch_load_flow(self, path):
         ''' load a pickled sbi posterior onto self.device.

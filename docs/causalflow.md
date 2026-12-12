@@ -16,6 +16,7 @@ Shared machinery; `device` defaults to `'cuda'` if available, else `'cpu'`.
 | `_train_flow(Y, X, outcome_range, inverse_cdf=False, training_batch_size=50, learning_rate=5e-4, seed=None, verbose=False, **train_kwargs)` | trains q(Y\|X) with sbi SNPE; Y, X as N×D arrays (1-D promoted). `seed` → `torch.manual_seed` (global) before training; `train_kwargs` → sbi `train` (`validation_fraction`, `stop_after_epochs`, `max_num_epochs`, `clip_max_norm`) | `(flow, best_valid_loss)`: sbi's `best_validation_loss` on its internal split, **lower is better** (was a log-prob before the port); also sets `self.train_history` (2026-12-11): `{'training_loss', 'validation_loss'}`, one value per epoch from sbi's `_summary` (length = epochs; `best_valid_loss` = minimum of `validation_loss` when sbi converged) |
 | `validation_loss(flow, Y, X, batch_size=10000, per_row=False)` | mean −log q(Y\|X) over held-out data via `flow.posterior_estimator.loss` — the quantity sbi minimizes; the hyper-parameter objective on an external (e.g. group-disjoint) validation set. `per_row=True` (2026-12-10): the N per-row losses, to score subsets from one pass (floody's monitor loss) | float (or N array), lower is better |
 | `ensemble_log_prob(flows, Y, X, batch_size=10000)` | per-row log-density of the equal-weight mixture of the flows (the ensemble `_sample` draws from), log((1/K) Σₖ qₖ(Y\|X)), from `validation_loss(per_row=True)` of each flow; untruncated like it. Minus its mean = the ensemble's loss (2026-12-11, for the marginal-domination check, workspace `docs/drafts/marginal_domination_check.md`). Test: `tests/test_validation_loss.py` (mixture formula on sbi's `log_prob`, one flow = −`validation_loss`, integrates to 1 in Y) | N array, higher is better |
+| `ensemble_pit(flows, Y, X, outcome_range, n_grid=651, rows_per_call=100, return_cdf=False)` | 1-D outcomes: percentile u of each Y in its own predicted distribution (the ensemble's density truncated to `outcome_range`, as `_sample` draws), by trapezoid integration of `ensemble_log_prob` on `n_grid` points over the range and linear interpolation at Y; no samples. `mass` = untruncated density over the range (≈ 1; far from 1 → grid too coarse). 2026-12-11, for the tail check (workspace `docs/drafts/tail_check.md`). Tests: `tests/test_validation_loss.py` (exact on Gaussian stand-ins; = share of 40,000 draws ≤ Y on trained flows) | `(u, mass)` (+ `grid`, `cdf` N×n_grid if `return_cdf`) |
 | `_sample(flows, X, Nsample=10000, progress_bar=False)` | draws Y ~ q(Y\|X) at one X; `flows` may be a list (ensemble) | `(Nsample, D_y)` array |
 | `_tarp_coverage(samples, Y, outcome_range)` (static) | rescales samples (Nsample×N×D_y) and Y (N×D_y) to [0,1] by `outcome_range`, then `tarp.get_tarp_coverage(norm=False)` | `(alpha, ecp)` |
 | `_validate(flows, X_test, Y_test, outcome_range, Nsample=10000, verbose=False)` | samples q(Y\|X_test) and calls `_tarp_coverage`; `outcome_range` **required** (as in training) | `(alpha, ecp)` |
@@ -103,6 +104,15 @@ before averaging (e.g. `10**x` for flows trained on log10 Y → mean of 10**Y).
   Checked 2026-12-09 by parameter count: `ntransform`, `nblocks`, `batch_norm` change nothing for `made`. **Naming trap:**
   sbi's documented `num_components` ("ignored if not mdn") does not reach `made`; `build_made` takes `num_mixture_components`
   (default 10), which is the name `set_architecture` passes, so renaming it would silently give 10 components.
+- **`made` sampler patched (2026-12-11).** sbi 0.25's `MADEMoGWrapper` puts a dummy first feature, held at 0, in front of
+  Y in `_log_prob`, but its `_sample` calls nflows' `MixtureOfGaussiansMADE.sample`, which draws the dummy from its own
+  never-trained mixture and then Y given that value: samples did not follow the trained density (mean of 10^Y up to +24%,
+  P(Y > 5) up to ×3 on a trained floody flow; the size differs by flow). Importing `causalflow.causalflow` replaces
+  `MADEMoGWrapper._sample` with `_made_mog_sample` (dummy held at 0; tensors on the context's device, which nflows puts on
+  the CPU); pickled flows refer to the class, so loaded flows use it too. sbi's own method: `SBI_MADE_MOG_SAMPLE`. Test
+  `tests/test_made_sample.py` (sample means vs the grid-integrated density; sbi's own method gives |z| 14–73 there, the
+  patch < 2.2). Still in sbi `main` 2026-12-11 (workspace `docs/references.md` [26]–[28]); record: workspace notebook 36.
+  `_log_prob` is not patched (its CPU `zeros` only matter for GPU training).
 - **Ensembles** are plain lists, equal-weight mixtures: each member contributes
   `int(Nsample / Nflow)` draws.
 - **Saved models** are whole pickled sbi posteriors: they load only under matching

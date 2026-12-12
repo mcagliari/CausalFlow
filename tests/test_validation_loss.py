@@ -125,3 +125,61 @@ def test_ensemble_log_prob():
     grid = np.linspace(-15., 15., 6001)[:, None]
     dens = np.exp(cf.ensemble_log_prob(flows, grid, np.repeat(X[:1], len(grid), axis=0)))
     assert abs(np.trapezoid(dens, grid[:, 0]) - 1.) < 1e-3
+
+
+class _GaussFlow:
+    ''' stand-in for an sbi posterior: posterior_estimator.loss = -log N(y; x[:, 0] + shift, 1) '''
+    class _Net:
+        def __init__(self, shift):
+            self.shift = shift
+
+        def eval(self):
+            return self
+
+        def loss(self, y, x):
+            return -torch.distributions.Normal(x[:, 0] + self.shift, 1.).log_prob(y[:, 0])
+
+    def __init__(self, shift):
+        self.posterior_estimator = self._Net(shift)
+
+
+def test_ensemble_pit_gaussian():
+    ''' two Gaussian stand-ins: u = mean of the two normal CDFs, truncated to the range (exact up to the grid) '''
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(50, 2))
+    Y = X[:, 0] + rng.normal(size=50) * 1.5
+    cf = causalflow.CausalFlowA(device='cpu')
+    flows = [_GaussFlow(-0.5), _GaussFlow(1.0)]
+    u, mass, grid, cdf = cf.ensemble_pit(flows, Y, X, [[-10.], [10.]], n_grid=2001, rows_per_call=7, return_cdf=True)
+    N = torch.distributions.Normal(0., 1.)
+    mu = torch.as_tensor(X[:, 0])
+    F = lambda y: 0.5 * (N.cdf(torch.as_tensor(y) - mu + 0.5) + N.cdf(torch.as_tensor(y) - mu - 1.0))
+    ref = ((F(Y) - F(np.full(50, -10.))) / (F(np.full(50, 10.)) - F(np.full(50, -10.)))).numpy()
+    assert np.abs(u - ref).max() < 1e-5
+    assert np.abs(mass - 1).max() < 1e-5
+    assert grid.shape == (2001,) and cdf.shape == (50, 2001)
+    assert (np.diff(cdf, axis=1) >= 0).all() and np.allclose(cdf[:, 0], 0) and np.allclose(cdf[:, -1], 1)
+    # outside the range: 0 below, 1 above
+    u_out, _ = cf.ensemble_pit(flows, np.array([-11., 11.]), X[:2], [[-10.], [10.]], n_grid=2001)
+    assert u_out[0] == 0 and u_out[1] == 1
+
+
+def test_ensemble_pit_matches_draws():
+    ''' trained flows: u = share of 40,000 draws (20,000 per flow, `sample_batched`: the box and causalflow's made sampler)
+    at or below y, within 6 standard errors of a share (0.015) '''
+    Y, X = _data(n=300)
+    cf = causalflow.CausalFlowA(device='cpu')
+    flows = []
+    for seed in (1, 2):
+        cf.set_architecture(arch='made', nhidden=16, num_mixture_components=2)
+        flow, _ = cf._train_flow(Y, X, outcome_range=[[-10.], [10.]], seed=seed, stop_after_epochs=2, max_num_epochs=5)
+        flows.append(flow)
+    u, mass = cf.ensemble_pit(flows, Y[:10], X[:10], [[-10.], [10.]], n_grid=2001)
+    assert np.abs(mass - 1).max() < 1e-3
+    torch.manual_seed(0)
+    x = torch.as_tensor(X[:10], dtype=torch.float32)
+    draws = np.concatenate([f.sample_batched((20000,), x=x, show_progress_bars=False)[..., 0].numpy() for f in flows])
+    share = (draws <= Y[:10, 0]).mean(axis=0)
+    assert np.abs(u - share).max() < 0.015, np.c_[u, share]
+    # the rows' percentiles are spread out, so the agreement is not a constant matched to a constant
+    assert u.max() - u.min() > 0.3, u
