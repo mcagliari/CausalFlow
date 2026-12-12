@@ -51,6 +51,12 @@ CausalFlow classes construct `Support()` without passing their device.
   `set_architecture(..., nblock=5)` kwarg name.
 - `self._flow` is reused: calling `train` twice on the same `Support` continues from the
   previous weights (the CausalFlow classes always build a fresh `Support`).
+- **GPU** (2026-12-11, LS6 A100, workspace `docs/plan_archive.md` § 3c): `Support(device='cuda:0')` trains, evaluates
+  `log_prob` and samples unpatched (short test, then full-length trials in a job). Not faster per SU: an A100 worker is 1.27×
+  an 8-thread CPU worker (median minutes per trial, workspace notebook 36), so supports are trained on CPU. GPU-trained
+  pickles still hold a few CPU tensors: nflows `MaskedResidualBlock.degrees` is a plain attribute (`made.py` l. 174) that
+  `.to()` does not move, used only in `__init__` (harmless). `check_support` on GPU and a GPU-trained support used on CPU:
+  not run.
 
 ## Cross-references
 - Workspace `Plan.md` §3.
