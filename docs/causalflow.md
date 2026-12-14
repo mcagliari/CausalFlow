@@ -111,7 +111,7 @@ before averaging (e.g. `10**x` for flows trained on log10 Y → mean of 10**Y).
   `MADEMoGWrapper._sample` with `_made_mog_sample` (dummy held at 0; tensors on the context's device, which nflows puts on
   the CPU); pickled flows refer to the class, so loaded flows use it too. sbi's own method: `SBI_MADE_MOG_SAMPLE`. Test
   `tests/test_made_sample.py` (sample means vs the grid-integrated density; sbi's own method gives |z| 14–73 there, the
-  patch < 2.2). Still in sbi `main` 2026-12-11 (workspace `docs/references.md` [26]–[28]); record: workspace notebook 36.
+  patch < 2.2; a new density estimator or sbi version: extend this test before a result rests on samples). Still in sbi `main` 2026-12-11 (workspace `docs/references.md` [26]–[28]); record: workspace notebook 36.
   `_log_prob` is not patched (its CPU `zeros` only matter for GPU training).
 - **Ensembles** are plain lists, equal-weight mixtures: each member contributes
   `int(Nsample / Nflow)` draws.
