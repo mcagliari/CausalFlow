@@ -18,8 +18,9 @@ Shared machinery; `device` defaults to `'cuda'` if available, else `'cpu'`.
 | `ensemble_log_prob(flows, Y, X, batch_size=10000)` | per-row log-density of the equal-weight mixture of the flows (the ensemble `_sample` draws from), log((1/K) Σₖ qₖ(Y\|X)), from `validation_loss(per_row=True)` of each flow; untruncated like it. Minus its mean = the ensemble's loss (2026-12-11, for the marginal-domination check, workspace `docs/drafts/marginal_domination_check.md`). Test: `tests/test_validation_loss.py` (mixture formula on sbi's `log_prob`, one flow = −`validation_loss`, integrates to 1 in Y) | N array, higher is better |
 | `ensemble_pit(flows, Y, X, outcome_range, n_grid=651, rows_per_call=100, return_cdf=False)` | 1-D outcomes: percentile u of each Y in its own predicted distribution (the ensemble's density truncated to `outcome_range`, as `_sample` draws), by trapezoid integration of `ensemble_log_prob` on `n_grid` points over the range and linear interpolation at Y; no samples. `mass` = untruncated density over the range (≈ 1; far from 1 → grid too coarse). 2026-12-11, for the tail check (workspace `docs/drafts/tail_check.md`). Tests: `tests/test_validation_loss.py` (exact on Gaussian stand-ins; = share of 40,000 draws ≤ Y on trained flows) | `(u, mass)` (+ `grid`, `cdf` N×n_grid if `return_cdf`) |
 | `_sample(flows, X, Nsample=10000, progress_bar=False)` | draws Y ~ q(Y\|X) at one X; `flows` may be a list (ensemble) | `(Nsample, D_y)` array |
-| `_tarp_coverage(samples, Y, outcome_range)` (static) | rescales samples (Nsample×N×D_y) and Y (N×D_y) to [0,1] by `outcome_range`, then `tarp.get_tarp_coverage(norm=False)` | `(alpha, ecp)` |
-| `_validate(flows, X_test, Y_test, outcome_range, Nsample=10000, verbose=False)` | samples q(Y\|X_test) and calls `_tarp_coverage`; `outcome_range` **required** (as in training) | `(alpha, ecp)` |
+| `_tarp_coverage(samples, Y, outcome_range, seed=None)` (static) | rescales samples (Nsample×N×D_y) and Y (N×D_y) to [0,1] by `outcome_range`, then `tarp.get_tarp_coverage(norm=False, seed=seed)` (`seed` → tarp's reference points; 2026-12-15) | `(alpha, ecp)` |
+| `tarp_bootstrap(samples, Y, outcome_range, groups=None, n_boot=2000, seed=None, alpha=None)` (static) | TARP curves of `_tarp_coverage` under resampling with replacement of rows, or of whole groups of rows (`groups`: one label per row; rows of a group not independent, e.g. same month), each resample drawn from the original arrays (unchanged) with a fresh tarp seed, all from `np.random.default_rng(seed)`; each curve interpolated onto `alpha` (default 101 levels). For an interval on the curve over units, e.g. `np.percentile(ecp, [2.5, 97.5], axis=0)` (2026-12-15). Test: `tests/test_tarp_bootstrap.py` (group bootstrap = spread over 300 independent synthetic data sets within 25% where rows of a group share a noise width; the row bootstrap there is too narrow) | `(alpha, ecp)`, ecp n_boot×len(alpha) |
+| `_validate(flows, X_test, Y_test, outcome_range, Nsample=10000, verbose=False, seed=None, return_samples=False)` | samples q(Y\|X_test) (unseeded) and calls `_tarp_coverage(seed=seed)`; `outcome_range` **required** (as in training); `return_samples` (2026-12-15) also returns the samples, e.g. for `tarp_bootstrap` | `(alpha, ecp)` (+ samples Nsample×N×D_y) |
 | `_torch_load_flow(path)` | `torch.load(map_location=device, weights_only=False)`, then `flow._device = device` | flow |
 | `_load_flow(flow_name)` | one pickled flow via `_torch_load_flow` | flow |
 | `_load_flows_optuna(study_name, study_dir, n_ensemble=5, verbose=False)` | loads the `n_ensemble` lowest-objective completed trials; layout and journal storage in [`study.md`](study.md) (SQLite until 2026-11-20) | list of flows |
@@ -137,7 +138,13 @@ before averaging (e.g. `10**x` for flows trained on log10 Y → mean of 10**Y).
     to 0.30). Not yet re-measured on CausalFlow outcomes (inference that it transfers).
   - Do not use `bootstrap=True`: each iteration overwrites one simulation with another,
     cumulatively and **in place** (mutates the caller's arrays). simbig2 measured its σ
-    ~15% too small and replaced it with a proper resampling bootstrap.
+    ~15% too small and replaced it with a proper resampling bootstrap. `tarp_bootstrap`
+    is that bootstrap (as simbig2's `boot_proper`: sample once, resample the original
+    arrays, fresh reference seed per resample), with group resampling added: simbig2
+    found a row bootstrap 2.7× too narrow when rows came in clusters (20 per cosmology).
+    In 1-D, grouping matters little near α = 0.5 (the reference's side, drawn per row,
+    decorrelates the rows) and more at the ends of the curve (synthetic probe 2026-12-15; the
+    mechanism is inference).
   - tarp reseeds numpy's global RNG inside every call (`np.random.seed(seed)`, default
     `None` = OS entropy): results are not reproducible unless `seed=` is passed, and the
     caller's numpy state is reset.

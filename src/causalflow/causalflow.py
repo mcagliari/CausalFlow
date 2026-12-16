@@ -404,7 +404,7 @@ class BaseCausalFlow(object):
         return np.concatenate(np.array(Yp), axis=0)
 
     @staticmethod
-    def _tarp_coverage(samples, Y, outcome_range):
+    def _tarp_coverage(samples, Y, outcome_range, seed=None):
         ''' TARP coverage (Lemos et al. 2023, https://arxiv.org/abs/2302.03026)
         of posterior samples against true outcomes.
 
@@ -421,6 +421,11 @@ class BaseCausalFlow(object):
             outcome_range: [lower, upper] bounds, each of length D_y (same
                 format as in `_train_flow`)
 
+        kwargs:
+            seed: int or None, passed to tarp, which calls
+                `np.random.seed(seed)` before drawing its reference points
+                (None = OS entropy). Either way numpy's global RNG is reset.
+
         returns:
             alpha: credibility level
 
@@ -435,11 +440,81 @@ class BaseCausalFlow(object):
 
         ecp, alpha = get_tarp_coverage(samples_unit, Y_unit,
                                        references="random", metric="euclidean",
-                                       norm=False, bootstrap=False)
+                                       norm=False, bootstrap=False,
+                                       seed=seed)
         return alpha, ecp
 
+    @staticmethod
+    def tarp_bootstrap(samples, Y, outcome_range, groups=None, n_boot=2000,
+                       seed=None, alpha=None):
+        ''' TARP coverage of `_tarp_coverage` under resampling of the units
+        with replacement: rows, or whole groups of rows (`groups`), kept
+        together when rows of a group are not independent. For an interval
+        on the TARP curve over the units (tarp's own `bootstrap=True` is not
+        a bootstrap: see `docs/causalflow.md`).
+
+        Each resample is drawn from the original arrays (never modified),
+        and tarp gets a fresh seed for its reference points; resamples and
+        tarp seeds both come from `np.random.default_rng(seed)`. tarp's
+        alpha grid depends on the number of rows, so every curve is
+        interpolated onto `alpha`.
+
+        args:
+            samples: Nsample x N x D_y array of samples, as `_tarp_coverage`
+
+            Y: N x D_y array of true outcomes
+
+            outcome_range: [lower, upper] bounds, as `_tarp_coverage`
+
+        kwargs:
+            groups: length-N array of group labels, or None (each row its own
+                group). One resample draws as many groups as there are, with
+                replacement, and takes all rows of each drawn group.
+
+            n_boot: int, number of resamples
+
+            seed: int or None, seed of the generator of resamples and tarp
+                seeds (None = not reproducible)
+
+            alpha: 1D array of credibility levels (default 101 levels on
+                [0, 1])
+
+        returns:
+            alpha: the credibility levels
+
+            ecp: n_boot x len(alpha) array, one interpolated TARP curve per
+                resample (e.g. `np.percentile(ecp, [2.5, 97.5], axis=0)`)
+        '''
+        if alpha is None: alpha = np.linspace(0., 1., 101)
+        if Y.ndim == 1: Y = Y[:, None]
+        if samples.ndim == 2: samples = samples[:, :, None]
+        N = Y.shape[0]
+        if samples.shape[1] != N:
+            raise ValueError('samples must be Nsample x N x D_y, with N = len(Y)')
+
+        # row indices of each group
+        if groups is None: groups = np.arange(N)
+        groups = np.asarray(groups)
+        if groups.shape != (N,):
+            raise ValueError('groups must have one label per row of Y')
+        _, inv = np.unique(groups, return_inverse=True)
+        order = np.argsort(inv, kind='stable')
+        members = np.split(order, np.cumsum(np.bincount(inv))[:-1])
+
+        rng = np.random.default_rng(seed)
+        ecp_boot = np.empty((n_boot, len(alpha)))
+        for b in range(n_boot):
+            drawn = rng.integers(0, len(members), size=len(members))
+            idx = np.concatenate([members[g] for g in drawn])
+            tarp_seed = int(rng.integers(0, 2**31 - 1))
+            _alpha, _ecp = BaseCausalFlow._tarp_coverage(samples[:, idx], Y[idx],
+                                                         outcome_range,
+                                                         seed=tarp_seed)
+            ecp_boot[b] = np.interp(alpha, _alpha, _ecp)
+        return alpha, ecp_boot
+
     def _validate(self, flows, X_test, Y_test, outcome_range, Nsample=10000,
-                  verbose=False):
+                  verbose=False, seed=None, return_samples=False):
         ''' validate given flow using TARP (Lemos et al. 2023
         https://arxiv.org/abs/2302.03026v1). See `_tarp_coverage`.
 
@@ -458,10 +533,19 @@ class BaseCausalFlow(object):
 
             verbose: bool, if True print some useful things
 
+            seed: int or None, tarp's seed for its reference points (see
+                `_tarp_coverage`); the flow samples are not seeded here
+
+            return_samples: bool, if True also return the samples
+                (Nsample x N x D_y, as `_tarp_coverage` takes them), e.g. for
+                `tarp_bootstrap`
+
         returns:
             alpha: credibility level
 
             ecp: expected coverage probability
+
+            samples: only if `return_samples`
         '''
         # deal with ensembles as well single flows
         if not isinstance(flows, list): flows = [flows]
@@ -488,8 +572,12 @@ class BaseCausalFlow(object):
             y_flow.append(np.concatenate(np.array(y_samp), axis=0))
         y_flow = np.array(y_flow)
 
-        return self._tarp_coverage(np.swapaxes(y_flow, 0, 1), Y_test,
-                                   outcome_range)
+        samples = np.swapaxes(y_flow, 0, 1)
+        alpha, ecp = self._tarp_coverage(samples, Y_test, outcome_range,
+                                         seed=seed)
+        if return_samples:
+            return alpha, ecp, samples
+        return alpha, ecp
 
 
 class CausalFlowA(BaseCausalFlow): 
